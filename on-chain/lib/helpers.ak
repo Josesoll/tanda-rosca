@@ -6,11 +6,6 @@ use cardano/transaction.{
 use contracts_library/settings/types.{SettingsDatum}
 use protocol_settings.{ProtocolSettings}
 
-pub const test_token_name = "hello world"
-
-pub const test_policy_id =
-  #"00000000000000000000000000000000000000000000000000000000"
-
 pub const test_settings_policy =
   #"11111111111111111111111111111111111111111111111111111111"
 

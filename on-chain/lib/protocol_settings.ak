@@ -11,8 +11,8 @@ use contracts_library/settings/utils.{get_settings_datum}
 //   just -f off-chain/Justfile pause           # set pause_protocol = true
 //   just -f off-chain/Justfile unpause         # set pause_protocol = false
 //
-// The gift card is bound to that deployment's settings NFT through the
-// `redeem` validator's parameters.
+// Tanda's `circle` and `thread` validators are bound to that deployment's
+// settings NFT through their parameters.
 
 /// The protocol-wide settings stored in the contracts-library Settings UTxO
 /// (its datum's `current` field). A single-field record encodes as
