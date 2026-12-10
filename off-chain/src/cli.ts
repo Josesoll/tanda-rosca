@@ -1,9 +1,9 @@
 import { getBundledValidators, hasBundledBlueprint } from "./contract.js";
 import {
-  createGiftCardContractFromEnv,
+  createTandaContractFromEnv,
   createWalletFromEnv,
   DEPLOYMENT_FILE,
-  type GiftCardEnv,
+  type TandaEnv,
   loadDeployment,
   loadEnv,
   resolveNetwork,
@@ -12,19 +12,28 @@ import {
   waitForTx,
   waitUntil,
 } from "./node.js";
-import { launchSettings } from "./settings.js";
+import { chainTime, launchSettings } from "./settings.js";
 
-// Runnable entry point for `just dev` / `npm start` and the Settings and gift
-// card commands. It submits real transactions when the blueprint is bundled and
-// the required environment variables are present, and degrades to guidance
-// otherwise. The blueprint is bundled from ../blueprint/plutus.json before this
-// runs (the npm "pre" hooks call scripts/bundle-blueprint.mjs).
+// Runnable entry point for `just dev` / `npm start` and the Settings and
+// Tanda circle commands. It submits real transactions when the blueprint is
+// bundled and the required environment variables are present, and degrades
+// to guidance otherwise. The blueprint is bundled from
+// ../blueprint/plutus.json before this runs (the npm "pre" hooks call
+// scripts/bundle-blueprint.mjs).
 //
 //   npm start                                 # status: blueprint + env + settings
 //   npx tsx src/cli.ts settings-init [delayMs] # launch the Settings instance
 //   npx tsx src/cli.ts pause | unpause         # propose + apply the pause flag
-//   npx tsx src/cli.ts create <name> <lovelace>
-//   npx tsx src/cli.ts redeem <createTxHash>
+//   npx tsx src/cli.ts create-circle <contributionLovelace> <roundHours> <memberAddress...>
+//   npx tsx src/cli.ts circles                 # list live circles + state
+//   npx tsx src/cli.ts join <circleTxHash> <memberIndex>
+//   npx tsx src/cli.ts contribute <circleTxHash> <memberIndex>
+//   npx tsx src/cli.ts payout <circleTxHash>
+//   npx tsx src/cli.ts settle <circleTxHash>
+//   npx tsx src/cli.ts cancel <circleTxHash>
+//
+// The wallet in MNEMONIC is the payer/signer: organizer for create-circle and
+// cancel, the member for join/contribute, anyone for payout/settle.
 
 async function printStatus(): Promise<void> {
   if (!hasBundledBlueprint()) {
@@ -35,10 +44,10 @@ async function printStatus(): Promise<void> {
     return;
   }
 
-  const { giftCard, redeem } = getBundledValidators();
+  const { thread, circle } = getBundledValidators();
   console.log("Bundled on-chain blueprint:");
-  console.log(`  gift_card (mint):  ${giftCard.length} hex chars`);
-  console.log(`  redeem    (spend): ${redeem.length} hex chars`);
+  console.log(`  thread (mint):  ${thread.length} hex chars`);
+  console.log(`  circle (spend): ${circle.length} hex chars`);
   console.log("");
 
   const env = loadEnv();
@@ -54,7 +63,10 @@ async function printStatus(): Promise<void> {
     console.log("  npx tsx src/cli.ts settings-init");
     return;
   }
-  const { settings } = await createGiftCardContractFromEnv({ env: env.env, deployment });
+  const { settings, contract } = await createTandaContractFromEnv({
+    env: env.env,
+    deployment,
+  });
   try {
     const state = await settings.read();
     console.log(`Settings: pause_protocol = ${state.paused}`);
@@ -62,12 +74,14 @@ async function printStatus(): Promise<void> {
       const at = new Date(state.pending.applyAfter).toISOString();
       console.log(`  pending: pause_protocol = ${state.pending.paused} (apply after ${at})`);
     }
+    const circles = await contract.listCircles();
+    console.log(`Live circles: ${circles.length}`);
   } catch (err) {
     console.log(err instanceof Error ? err.message : String(err));
   }
 }
 
-function requireEnv(): GiftCardEnv {
+function requireEnv(): TandaEnv {
   if (!hasBundledBlueprint()) {
     throw new Error(
       "No blueprint bundled. Build on-chain first: " +
@@ -93,7 +107,7 @@ async function connect() {
         "npx tsx src/cli.ts settings-init",
     );
   }
-  return createGiftCardContractFromEnv({ env, deployment });
+  return createTandaContractFromEnv({ env, deployment });
 }
 
 async function settingsInit(applyDelay: number): Promise<void> {
@@ -121,7 +135,7 @@ async function settingsInit(applyDelay: number): Promise<void> {
 
   console.log("Settings launched with pause_protocol = false.");
   console.log(`  tx: ${txHash}`);
-  console.log(`  saved to ${DEPLOYMENT_FILE}; gift cards are bound to it.`);
+  console.log(`  saved to ${DEPLOYMENT_FILE}; circles are bound to it.`);
 }
 
 async function setPaused(paused: boolean): Promise<void> {
@@ -162,42 +176,89 @@ async function setPaused(paused: boolean): Promise<void> {
   console.log(`  tx: ${applyTx}`);
 }
 
-async function create(tokenName: string, lovelace: string): Promise<void> {
+async function createCircle(
+  contributionLovelace: string,
+  roundHours: string,
+  members: string[],
+): Promise<void> {
   const { contract, wallet, provider } = await connect();
 
   const address = await wallet.getChangeAddress();
   const topped = await topupOnDevnet(provider, address, "10000"); // 10,000 ADA
   if (topped) console.log(`Funded ${address.slice(0, 20)}… from the devnet faucet.`);
 
-  const built = await contract.createGiftCard(tokenName, { lovelace: BigInt(lovelace) });
-  await built.sign(); // the wallet signs
+  const { built, datum, scripts } = await contract.createCircle({
+    members,
+    contribution: BigInt(contributionLovelace),
+    roundDurationMs: BigInt(Math.round(Number(roundHours) * 3_600_000)),
+  });
+  await built.sign(); // the wallet (organizer) signs
   await built.submit();
   const { txHash } = built;
   await waitForTx(provider, txHash, address);
 
-  console.log(`Gift card "${tokenName}" created.`);
+  console.log("Circle created (phase Filling — members join by locking collateral).");
   console.log(`  tx: ${txHash}`);
-  console.log("Redeem it with:");
-  console.log(`  npx tsx src/cli.ts redeem ${txHash}`);
+  console.log(`  circle address: ${scripts.circleAddress}`);
+  console.log(`  thread NFT: ${scripts.threadUnit}`);
+  console.log(
+    `  ${datum.members.length} members × ${datum.contribution} lovelace/round, ` +
+      `collateral ${datum.collateralRequired} each`,
+  );
+  console.log("Members join with:");
+  console.log(`  npx tsx src/cli.ts join ${txHash} <memberIndex>`);
 }
 
-async function redeem(createTxHash: string): Promise<void> {
-  const { contract, provider, wallet } = await connect();
-
-  const giftCardUtxo = await contract.getGiftCardUtxo(createTxHash);
-  if (giftCardUtxo === undefined) {
-    throw new Error(
-      `No gift-card UTxO (output with an inline datum) found in tx ${createTxHash}.`,
+async function listCircles(): Promise<void> {
+  const { contract } = await connect();
+  const circles = await contract.listCircles();
+  if (circles.length === 0) {
+    console.log("No live circles.");
+    return;
+  }
+  for (const { utxo, datum } of circles) {
+    console.log(
+      `${utxo.input.txHash}#${utxo.input.outputIndex}  ${datum.phase}  ` +
+        `round ${datum.round}/${datum.members.length}  ` +
+        `contributed [${datum.contributed.map((c) => (c ? "x" : ".")).join("")}]  ` +
+        `deadline ${datum.roundDeadline ? new Date(Number(datum.roundDeadline)).toISOString() : "-"}`,
     );
   }
+}
 
-  const built = await contract.redeemGiftCard(giftCardUtxo);
+async function circleAction(
+  action: "join" | "contribute" | "payout" | "settle" | "cancel",
+  circleTxHash: string,
+  memberIndex?: string,
+): Promise<void> {
+  const { contract, provider, wallet } = await connect();
+  const circleUtxo = await contract.getCircleUtxo(circleTxHash);
+  if (circleUtxo === undefined) {
+    throw new Error(`No circle UTxO found in tx ${circleTxHash}.`);
+  }
+  // Chain time, so validity lower bounds are right even on a devnet whose
+  // clock differs from the local one.
+  const now = await chainTime(provider);
+  const index = memberIndex === undefined ? undefined : Number(memberIndex);
+  if ((action === "join" || action === "contribute") && !Number.isInteger(index)) {
+    throw new Error(`usage: ${action} <circleTxHash> <memberIndex>`);
+  }
+
+  const built =
+    action === "join"
+      ? await contract.joinCircle(circleUtxo, index!, now)
+      : action === "contribute"
+        ? await contract.contribute(circleUtxo, index!)
+        : action === "payout"
+          ? await contract.payout(circleUtxo, now)
+          : action === "settle"
+            ? await contract.settleDefault(circleUtxo, now)
+            : await contract.cancelCircle(circleUtxo);
   await built.sign();
   await built.submit();
   const { txHash } = built;
   await waitForTx(provider, txHash, await wallet.getChangeAddress());
-
-  console.log("Gift card redeemed; assets released to your wallet.");
+  console.log(`${action} submitted.`);
   console.log(`  tx: ${txHash}`);
 }
 
@@ -223,22 +284,33 @@ async function main(): Promise<void> {
     case "unpause":
       await setPaused(false);
       break;
-    case "create":
-      if (args.length < 2) {
-        throw new Error("usage: create <tokenName> <lovelace>");
+    case "create-circle":
+      if (args.length < 4) {
+        throw new Error(
+          "usage: create-circle <contributionLovelace> <roundHours> <memberAddress...>",
+        );
       }
-      await create(args[0]!, args[1]!);
+      await createCircle(args[0]!, args[1]!, args.slice(2));
       break;
-    case "redeem":
-      if (args.length < 1) {
-        throw new Error("usage: redeem <createTxHash>");
-      }
-      await redeem(args[0]!);
+    case "circles":
+      await listCircles();
+      break;
+    case "join":
+    case "contribute":
+      if (args.length < 2) throw new Error(`usage: ${command} <circleTxHash> <memberIndex>`);
+      await circleAction(command, args[0]!, args[1]);
+      break;
+    case "payout":
+    case "settle":
+    case "cancel":
+      if (args.length < 1) throw new Error(`usage: ${command} <circleTxHash>`);
+      await circleAction(command, args[0]!);
       break;
     default:
       throw new Error(
         `Unknown command "${command}". ` +
-          "Use: status | settings-init | pause | unpause | create | redeem",
+          "Use: status | settings-init | pause | unpause | create-circle | " +
+          "circles | join | contribute | payout | settle | cancel",
       );
   }
 }

@@ -1,5 +1,5 @@
-# Off-chain component (MeshJS + contracts-library, beta) — GiftCard gated by
-# the Settings protocol's pause flag
+# Off-chain component (MeshJS + contracts-library, beta) — Tanda circles
+# gated by the Settings protocol's pause flag (create/join only)
 # Part of tanda
 #
 # @meshsdk/core is pinned exactly in package.json, within the Mesh 2 peer
@@ -31,7 +31,7 @@ dev: _install
     npm run start
 
 # Launch the Settings instance (pause_protocol = false), owned by your wallet's
-# key, and save it to settings.json. Gift cards are bound to it. <delay> is the
+# key, and save it to settings.json. Circles are bound to it. <delay> is the
 # minimum ms between proposing a change and applying it.
 settings-init delay="0": _install
     npx tsx src/cli.ts settings-init {{delay}}
@@ -44,17 +44,39 @@ pause: _install
 unpause: _install
     npx tsx src/cli.ts unpause
 
-# Create a gift card: mint a token and lock <lovelace> at the script address.
-# Submits to the local devnet if one is running (INDEXER_URL in ../.env), else
-# to Demeter (needs DEMETER_API_KEY). Needs MNEMONIC either way — see
-# .env.example.
-create token lovelace: _install
-    npx tsx src/cli.ts create {{token}} {{lovelace}}
+# Create a tanda circle: <contribution> lovelace per round, <round-hours> per
+# round, members (addresses, payout order) as extra args. Submits to the
+# local devnet if one is running (INDEXER_URL in ../.env), else to Demeter
+# (needs DEMETER_API_KEY). Needs MNEMONIC either way — see .env.example.
+# Fails while the protocol is paused.
+create-circle contribution round-hours *members: _install
+    npx tsx src/cli.ts create-circle {{contribution}} {{round-hours}} {{members}}
 
-# Redeem the gift card produced by the create transaction <txhash>. Fails while
-# the protocol is paused.
-redeem txhash: _install
-    npx tsx src/cli.ts redeem {{txhash}}
+# List live circles and their state.
+circles: _install
+    npx tsx src/cli.ts circles
+
+# Join the circle from transaction <txhash> as member <index> (locks
+# collateral; the MNEMONIC wallet must be that member). Fails while paused.
+join txhash index: _install
+    npx tsx src/cli.ts join {{txhash}} {{index}}
+
+# Contribute this round as member <index> of the circle from <txhash>.
+contribute txhash index: _install
+    npx tsx src/cli.ts contribute {{txhash}} {{index}}
+
+# Pay the pot to this round's member (permissionless; all contributed).
+payout txhash: _install
+    npx tsx src/cli.ts payout {{txhash}}
+
+# Settle a defaulted round after its deadline (permissionless; slashes
+# missing contributions from collateral, pot still paid in full).
+settle txhash: _install
+    npx tsx src/cli.ts settle {{txhash}}
+
+# Cancel a filling circle (organizer only; refunds collateral + buffer).
+cancel txhash: _install
+    npx tsx src/cli.ts cancel {{txhash}}
 
 clean:
     @rm -rf node_modules dist
