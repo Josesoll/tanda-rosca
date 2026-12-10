@@ -34,7 +34,8 @@ The datum carries the full state:
 ```
 CircleDatum {
   organizer, members[], collaterals[], contribution, collateral_required,
-  round, contributed_mask, round_deadline, round_duration, phase
+  buffer, round, contributed[], round_deadline, round_duration, phase,
+  thread_policy, thread_name, seed_tx_hash, seed_index
 }
 phase ∈ { Filling, Active, Finished }
 ```
@@ -49,9 +50,9 @@ datum, so the validator — not the off-chain code — is the source of truth.
 | Create | organizer | protocol not paused | mint thread NFT, phase `Filling`, value = buffer |
 | Join | member (signs) | `Filling`, not paused, member in list, not yet joined | adds exactly `collateral_required`; when all joined → `Active`, round 0, deadline set |
 | Cancel | organizer (signs) | `Filling` | refunds every joined member's collateral, burns thread NFT |
-| Contribute | member (signs) | `Active`, member not yet contributed this round (the deadline is when default settlement becomes possible, not a hard cutoff) | adds exactly `contribution`, sets their bit in `contributed_mask` |
-| Payout | anyone | `Active`, mask full | pot (`n × contribution`) to `members[round]`; advance round, reset mask, extend deadline; after last round → `Finished`: all collateral refunded, thread NFT burned |
-| Settle default | anyone | `Active`, past deadline, mask not full | each missing member's contribution is deducted from their collateral; pot paid as in Payout; advance round (or finish + refund as above) |
+| Contribute | member (signs) | `Active`, member not yet contributed this round (the deadline is when default settlement becomes possible, not a hard cutoff) | adds exactly `contribution`, marks them in the `contributed` list |
+| Payout | anyone | `Active`, every member contributed | pot (`n × contribution`) to `members[round]`; advance round, reset the list, extend deadline; after last round → `Finished`: all collateral refunded, thread NFT burned |
+| Settle default | anyone | `Active`, past deadline, not every member contributed | each missing member's contribution is deducted from their collateral; pot paid as in Payout; advance round (or finish + refund as above) |
 
 ## Invariants
 
@@ -74,7 +75,9 @@ datum, so the validator — not the off-chain code — is the source of truth.
    according to the rules; they can never be frozen by an operator.
 6. **Thread-token uniqueness.** The circle UTxO is identified by a one-shot
    NFT (minted only when a specific UTxO is spent, burned at the end), so
-   state cannot be forged or duplicated.
+   state cannot be forged or duplicated. The seed UTxO reference is carried
+   in the datum, so anyone can re-derive the thread script from chain state
+   alone and burn it when the circle closes — no off-chain registry needed.
 
 ## Composition with ContractsLibrary
 

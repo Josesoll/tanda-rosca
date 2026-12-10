@@ -51,6 +51,11 @@ pub type CircleDatum {
   phase: Phase,
   thread_policy: PolicyId,
   thread_name: AssetName,
+  // The one-shot seed UTxO the thread policy is parameterised by. Carried in
+  // the datum so anyone can re-derive the thread script from chain state
+  // alone — burning it at cancel/final payout stays permissionless.
+  seed_tx_hash: ByteArray,
+  seed_index: Int,
 }
 
 pub type CircleAction {
@@ -434,6 +439,8 @@ fn test_datum() -> CircleDatum {
     phase: Filling,
     thread_policy,
     thread_name,
+    seed_tx_hash: #"0000000000000000000000000000000000000000000000000000000000000000",
+    seed_index: 0,
   }
 }
 
