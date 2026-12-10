@@ -21,5 +21,7 @@ against: if the code and the spec disagree, one of them is wrong.
 
 ## Documents
 
+- [`tanda.md`](tanda.md): rotating savings circles (ROSCA) with
+  collateral-backed default protection — actors, state machine, invariants.
 - [`giftcard.md`](giftcard.md): the gift-card example protocol shipped with the
-  generated project. Replace it with your own protocol's spec.
+  generated project (being replaced by Tanda).
