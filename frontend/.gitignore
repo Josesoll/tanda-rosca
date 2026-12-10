@@ -1,0 +1,10 @@
+# Local configuration (provider keys live here, never in the repo)
+.env
+.env.local
+
+# Dependencies and build output (also covered by the root .gitignore)
+node_modules/
+dist/
+
+# Generated blueprint bundle (scripts/bundle-blueprint.mjs)
+src/blueprint.generated.ts

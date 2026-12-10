@@ -74,11 +74,16 @@ Requirements: `just`, Aiken v1.1.24, Node.js ≥ 22, Yaci DevKit (devnet tests).
 | Settings NFT (policy / name) | _deploying during the hackathon_ |
 
 The frontend runs against Preprod with one command (provider key supplied by
-whoever runs it, see `.env.example`):
+whoever runs it — copy [`frontend/.env.example`](frontend/.env.example) to
+`frontend/.env` and add a free Blockfrost Preprod key, or use Koios):
 
 ```bash
-just frontend   # coming with the frontend component
+just frontend   # installs deps if needed, serves http://127.0.0.1:5173
 ```
+
+List circles, create, join, contribute and payout from the browser, signed
+with a CIP-30 wallet (Lace/Eternl/Vespr) on Preprod. Details:
+[`frontend/README.md`](frontend/README.md).
 
 ## Repository layout
 
@@ -86,6 +91,7 @@ just frontend   # coming with the frontend component
 tanda/
 ├── on-chain/    # Aiken validators (circle state machine + thread policy)
 ├── off-chain/   # MeshJS transaction builders + Settings bindings
+├── frontend/    # Vite + TypeScript dApp against Preprod (just frontend)
 ├── devnet/      # Yaci DevKit local chain + integration tests
 ├── blueprint/   # CIP-57 blueprint (built from on-chain/)
 ├── spec/        # Protocol specification (spec/tanda.md)

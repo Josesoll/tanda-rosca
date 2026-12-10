@@ -1,0 +1,30 @@
+# tanda frontend — Vite + TypeScript dApp for Cardano Preprod
+# Part of tanda. Run from the repo root with `just frontend`, or directly:
+#   just -f frontend/Justfile dev
+#
+# Configuration lives in frontend/.env (copy .env.example): a Blockfrost
+# Preprod key or Koios, plus the Settings deployment reference. Without
+# them the app still loads and explains what is missing.
+
+# Install dependencies only when needed — node_modules is missing, or
+# package.json changed since the last install. Keeps repeat runs fast and
+# quiet. Delete node_modules (or `just clean`) to force a fresh install.
+_install:
+    @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
+
+# Type-check and build the production bundle into dist/.
+build: _install
+    @npm run --silent build
+
+# No unit tests of its own: the transaction logic is the off-chain
+# component's (tested there). This verifies types + production build.
+test: _install
+    @npm run --silent typecheck
+    @npm run --silent build
+
+# Dev server against Cardano Preprod at http://127.0.0.1:5173
+dev: _install
+    npm run dev
+
+clean:
+    @rm -rf node_modules dist src/blueprint.generated.ts

@@ -28,6 +28,21 @@ test-off-chain:
     @echo '{{BOLD + CYAN}}▶ off-chain · testing · MeshJS{{NORMAL}}'
     @just -f off-chain/Justfile test
 
+# --- Frontend (Vite + TypeScript, Cardano Preprod) ---
+# The one long-running target at the top level, because the hackathon
+# requires the frontend against Preprod with a single documented command.
+# Installs frontend dependencies if needed, then serves the dApp at
+# http://127.0.0.1:5173. Configure frontend/.env first (see
+# frontend/.env.example): Blockfrost Preprod key or Koios, plus the
+# Settings deployment reference. Needs the blueprint from `just build`.
+frontend:
+    @echo '{{BOLD + CYAN}}▶ frontend · dev server · Cardano Preprod{{NORMAL}}'
+    @just -f frontend/Justfile dev
+
+build-frontend:
+    @echo '{{BOLD + CYAN}}▶ frontend · building · Vite{{NORMAL}}'
+    @just -f frontend/Justfile build
+
 # --- Devnet (Yaci DevKit) ---
 test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
