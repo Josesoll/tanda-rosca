@@ -49,7 +49,7 @@ datum, so the validator — not the off-chain code — is the source of truth.
 | Create | organizer | protocol not paused | mint thread NFT, phase `Filling`, value = buffer |
 | Join | member (signs) | `Filling`, not paused, member in list, not yet joined | adds exactly `collateral_required`; when all joined → `Active`, round 0, deadline set |
 | Cancel | organizer (signs) | `Filling` | refunds every joined member's collateral, burns thread NFT |
-| Contribute | member (signs) | `Active`, member not yet contributed this round, before deadline | adds exactly `contribution`, sets their bit in `contributed_mask` |
+| Contribute | member (signs) | `Active`, member not yet contributed this round (the deadline is when default settlement becomes possible, not a hard cutoff) | adds exactly `contribution`, sets their bit in `contributed_mask` |
 | Payout | anyone | `Active`, mask full | pot (`n × contribution`) to `members[round]`; advance round, reset mask, extend deadline; after last round → `Finished`: all collateral refunded, thread NFT burned |
 | Settle default | anyone | `Active`, past deadline, mask not full | each missing member's contribution is deducted from their collateral; pot paid as in Payout; advance round (or finish + refund as above) |
 
@@ -58,9 +58,10 @@ datum, so the validator — not the off-chain code — is the source of truth.
 1. **Solvency.** At every step the UTxO holds at least the sum of remaining
    collateral obligations plus the current round's collected contributions.
    A circle can never owe more than it holds.
-2. **Worst-case collateral.** `collateral_required ≥ (n − 1) × contribution`
-   is enforced at creation, so even a member who takes the first pot and
-   never pays again is fully covered by their own collateral.
+2. **Worst-case collateral.** `collateral_required ≥ n × contribution` is
+   enforced by the validator, so even a member who takes the first pot and
+   defaults on every one of the n rounds is fully covered by their own
+   collateral (each default slashes exactly one contribution).
 3. **Rotation integrity.** The pot of round `r` can only go to
    `members[r]`, in the order fixed at creation. Nobody can reorder, skip,
    or double-claim.
