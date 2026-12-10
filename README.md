@@ -58,7 +58,7 @@ Full specification, invariants and security argument: [`spec/tanda.md`](spec/tan
 
 ```bash
 just build    # Build on-chain (Aiken → blueprint) and off-chain (MeshJS)
-just test     # Validator tests + off-chain tests + devnet end-to-end
+just test     # Validator tests + off-chain tests (devnet e2e gated, see below)
 just clean
 ```
 
@@ -69,9 +69,16 @@ Requirements: `just`, Aiken v1.1.24, Node.js ≥ 22, Yaci DevKit (devnet tests).
 | Item | Value |
 |---|---|
 | Network | Cardano Preprod |
-| Circle validator script address | _deploying during the hackathon_ |
-| Thread NFT policy ID | _per-circle (one-shot, parameterized by UTxO)_ |
-| Settings NFT (policy / name) | _deploying during the hackathon_ |
+| Circle validator script address | `addr_test1wp2srjfxp3el37qp6japgqjxw7xhuhnvp8gd7sx3d4vpa0cjnxrvs` |
+| Thread NFT policy ID | per-circle (one-shot, parameterized by the seed UTxO) |
+| Settings NFT policy ID | `9f96fb6665a731f6ba4f4491b86a36411f53ead16dbbea9a1e9fee9d` |
+| Settings NFT asset name | `73657474696e6773` ("settings") |
+| Settings script address | `addr_test1wz0ed7mxvknnra46fazfrwr2xeq375l269kmh656r607a8g6d3v5r` |
+| Settings launch transaction | [`9ed1e0cc1760de421def56fbf7751109f8bea71009a4222eb0db39373d2468e9`](https://preprod.cardanoscan.io/transaction/9ed1e0cc1760de421def56fbf7751109f8bea71009a4222eb0db39373d2468e9) |
+
+The Settings instance above is live on Preprod (`pause_protocol = false`);
+its deployment record is [`off-chain/settings.json`](off-chain/settings.json).
+Every circle lives at the one circle address, told apart by its thread NFT.
 
 The frontend runs against Preprod with one command (provider key supplied by
 whoever runs it — copy [`frontend/.env.example`](frontend/.env.example) to
@@ -111,3 +118,14 @@ tanda/
 ---
 
 中文摘要见 [`README.zh-CN.md`](README.zh-CN.md).
+
+## Testing
+
+- `just test` — Aiken validator tests (18) + off-chain unit tests (21).
+  The devnet integration test is gated: it runs only when a Yaci devnet is
+  live (`INDEXER_URL` set), and skips otherwise.
+- `just -f off-chain/Justfile e2e-devnet` — the same scenario run for real
+  against a local devnet chain (cardano-node + Ogmios + Kupo): Settings
+  launch, create refused while paused, then a full 3-member circle with a
+  round-1 default settled from collateral and closing refunds. Verified
+  end-to-end on 2026-12-10 (`E2E OK`).

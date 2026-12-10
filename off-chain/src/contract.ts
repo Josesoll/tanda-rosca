@@ -59,8 +59,13 @@ export const LANGUAGE_VERSION = "V3" as const;
 export const THREAD_TOKEN_NAME = "TANDA";
 export const THREAD_TOKEN_NAME_HEX = stringToHex(THREAD_TOKEN_NAME);
 
-/** Minimum min-ADA buffer the validator requires a circle to lock. */
-export const MIN_BUFFER = 2_000_000n;
+/**
+ * Buffer a circle locks at creation, returned to the organizer at the end.
+ * The validator accepts any buffer >= 2 ADA, but the circle output (thread
+ * NFT + inline datum) needs ~2.09 ADA of min-ADA at current parameters, so
+ * the builder default sits safely above that.
+ */
+export const MIN_BUFFER = 3_000_000n;
 
 /**
  * Shape of the CIP-57 blueprint produced by the on-chain `aiken build`. Only
@@ -449,8 +454,13 @@ export type CreateCircleParams = {
   organizer?: string;
 };
 
-/** How long a built transaction stays valid, from its lower bound. */
-export const TX_TTL_MS = 15 * 60_000;
+/**
+ * How long a built transaction stays valid, from its lower bound. Kept under
+ * the 300-slot safe zone of a Yaci devnet (600-slot epochs): a longer upper
+ * bound is past the ledger's foreseeable horizon there and submission fails
+ * with PastHorizon. On public networks 4 minutes is ample.
+ */
+export const TX_TTL_MS = 4 * 60_000;
 
 /**
  * The validity lower bound builders use: the next whole second at or after
@@ -629,6 +639,7 @@ export class TandaContract {
           assets: { [THREAD_TOKEN_NAME_HEX]: 1n },
         }),
         referenceInput({ utxo: await this.settingsUtxo(), label: "settings" }),
+        validity({ until: Number(validityLowerBound(Date.now())) + TX_TTL_MS }),
         guard.pubKey({ keyHash: organizer }),
         output({
           address: scripts.circleAddress,
@@ -753,6 +764,7 @@ export class TandaContract {
           label: "circle",
         }),
         guard.pubKey({ keyHash: member }),
+        validity({ until: Number(validityLowerBound(Date.now())) + TX_TTL_MS }),
         output({
           address: scripts.circleAddress,
           value: { lovelace: expectedValue(next), [threadUnit(next)]: 1n },
@@ -883,6 +895,7 @@ export class TandaContract {
         label: "circle",
       }),
       guard.pubKey({ keyHash: datum.organizer }),
+      validity({ until: Number(validityLowerBound(Date.now())) + TX_TTL_MS }),
       mint.plutus({
         script: { code: scripts.threadScript, version: LANGUAGE_VERSION },
         redeemer: { data: mConStr1([]) }, // BurnThread

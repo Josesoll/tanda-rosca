@@ -80,3 +80,8 @@ cancel txhash: _install
 
 clean:
     @rm -rf node_modules dist
+
+# Real end-to-end against a local devnet (node + Ogmios :1337 + Kupo :1442):
+# Settings pause refusal + full 3-member circle with a default settlement.
+e2e-devnet: _install
+    npx tsx e2e-devnet.ts
