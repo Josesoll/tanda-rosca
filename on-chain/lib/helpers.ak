@@ -48,7 +48,9 @@ pub fn mock_settings_input(pause_protocol: Bool) -> Input {
       address: address.from_script(test_settings_policy),
       value: from_lovelace(2_000_000)
         |> add(test_settings_policy, test_settings_token_name, 1),
-      datum: InlineDatum(SettingsDatum { current, next: None, next_apply: None }),
+      datum: InlineDatum(
+        SettingsDatum { current, next: None, next_apply: None },
+      ),
       reference_script: None,
     },
   }

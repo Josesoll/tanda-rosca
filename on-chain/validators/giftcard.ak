@@ -34,15 +34,16 @@ validator gift_card(token_name: ByteArray, utxo_ref: OutputReference) {
     let Transaction { inputs, mint, .. } = tx
     // Get all tokens of this policy minted/burned in this transaction and
     // ensure it's only one.
-    expect [Pair(asset_name, amount)] =
-      mint
-        |> assets.tokens(policy_id)
-        |> dict.to_pairs()
+    expect [Pair(asset_name, amount)] = mint
+      |> assets.tokens(policy_id)
+      |> dict.to_pairs()
     when rdmr is {
       Mint -> {
         // Check that we're spending the parameterised UTxO.
-        expect Some(_input) =
-          list.find(inputs, fn(input) { input.output_reference == utxo_ref })
+        expect Some(_input) = list.find(
+          inputs,
+          fn(input) { input.output_reference == utxo_ref },
+        )
         // Check that we're minting only one token of name `token_name`.
         amount == 1 && asset_name == token_name
       }
@@ -75,16 +76,18 @@ validator redeem(
     _input: OutputReference,
     tx: Transaction,
   ) {
-    let settings =
-      protocol_settings.read(tx, settings_policy, settings_token_name)
+    let settings = protocol_settings.read(
+      tx,
+      settings_policy,
+      settings_token_name,
+    )
     // Extract minted values from the transaction
     let Transaction { mint, .. } = tx
     // Get all tokens of this policy minted/burned in this transaction and
     // ensure it's only one.
-    expect [Pair(asset_name, amount)] =
-      mint
-        |> assets.tokens(policy_id)
-        |> dict.to_pairs()
+    expect [Pair(asset_name, amount)] = mint
+      |> assets.tokens(policy_id)
+      |> dict.to_pairs()
     // Check the protocol is live and we're burning only one token of name
     // `token_name`.
     !settings.pause_protocol && amount == -1 && asset_name == token_name
@@ -120,34 +123,31 @@ fn run_redeem(tx: Transaction) -> Bool {
 
 test success_mint() {
   let utxo_ref = mock_output_reference(0)
-  let tx =
-    Transaction {
-      ..placeholder,
-      inputs: [mock_input(utxo_ref)],
-      mint: from_asset(test_policy_id, test_token_name, 1),
-    }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [mock_input(utxo_ref)],
+    mint: from_asset(test_policy_id, test_token_name, 1),
+  }
   gift_card.mint(test_token_name, utxo_ref, Mint, test_policy_id, tx)
 }
 
 test fail_mint_with_wrong_amount() fail {
   let utxo_ref = mock_output_reference(0)
-  let tx =
-    Transaction {
-      ..placeholder,
-      inputs: [mock_input(utxo_ref)],
-      mint: from_asset(test_policy_id, test_token_name, 2),
-    }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [mock_input(utxo_ref)],
+    mint: from_asset(test_policy_id, test_token_name, 2),
+  }
   gift_card.mint(test_token_name, utxo_ref, Mint, test_policy_id, tx)
 }
 
 test fail_mint_without_param_utxo() fail {
   let utxo_ref = mock_output_reference(0)
-  let tx =
-    Transaction {
-      ..placeholder,
-      inputs: [mock_input(mock_output_reference(1))],
-      mint: from_asset(test_policy_id, test_token_name, 1),
-    }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [mock_input(mock_output_reference(1))],
+    mint: from_asset(test_policy_id, test_token_name, 1),
+  }
   gift_card.mint(test_token_name, utxo_ref, Mint, test_policy_id, tx)
 }
 
