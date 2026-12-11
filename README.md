@@ -31,9 +31,11 @@ full state and every transition checks value conservation against it.
 5. **Settle default** — permissionless after the deadline: missing
    contributions are slashed from collateral, pot still paid in full.
 6. **Finish** — after the last round, all remaining collateral is refunded
-   and the thread NFT burns. Cancellation before start refunds everyone.
+   and the thread NFT burns. Cancellation before start (organizer or any
+   joined member) refunds everyone.
 
 Full specification, invariants and security argument: [`spec/tanda.md`](spec/tanda.md).
+Security self-review (2026-12-11), findings and fixes: [`docs/SECURITY-REVIEW.md`](docs/SECURITY-REVIEW.md).
 
 ## Built on the Cardano DevX toolkit
 
@@ -69,7 +71,7 @@ Requirements: `just`, Aiken v1.1.24, Node.js ≥ 22, Yaci DevKit (devnet tests).
 | Item | Value |
 |---|---|
 | Network | Cardano Preprod |
-| Circle validator script address | `addr_test1wp2srjfxp3el37qp6japgqjxw7xhuhnvp8gd7sx3d4vpa0cjnxrvs` |
+| Circle validator script address | `addr_test1wptt5pqzvravvm0h2mpy2se5s73l2kttzc3exantz9eqh5g3xkdks` |
 | Thread NFT policy ID | per-circle (one-shot, parameterized by the seed UTxO) |
 | Settings NFT policy ID | `9f96fb6665a731f6ba4f4491b86a36411f53ead16dbbea9a1e9fee9d` |
 | Settings NFT asset name | `73657474696e6773` ("settings") |
@@ -121,7 +123,7 @@ tanda/
 
 ## Testing
 
-- `just test` — Aiken validator tests (18) + off-chain unit tests (21).
+- `just test` — Aiken validator tests (23) + off-chain unit tests (21).
   The devnet integration test is gated: it runs only when a Yaci devnet is
   live (`INDEXER_URL` set), and skips otherwise.
 - `just -f off-chain/Justfile e2e-devnet` — the same scenario run for real

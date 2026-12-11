@@ -313,12 +313,13 @@ export function threadUnit(d: CircleDatum): string {
 /**
  * Datum after `members[memberIndex]` joins. When the last member joins the
  * circle activates: round 0 starts and the deadline is the transaction's
- * validity lower bound + round duration (the builder sets that bound).
+ * validity UPPER bound + round duration, so members always get a full
+ * round from submission (a lower bound can lie in the past).
  */
 export function datumAfterJoin(
   d: CircleDatum,
   memberIndex: number,
-  validityLowerBoundMs: bigint,
+  validityUpperBoundMs: bigint,
 ): CircleDatum {
   const collaterals = d.collaterals.map((c, i) =>
     i === memberIndex ? d.collateralRequired : c,
@@ -330,7 +331,7 @@ export function datumAfterJoin(
       phase: "Active",
       round: 0,
       contributed: d.members.map(() => false),
-      roundDeadline: validityLowerBoundMs + d.roundDuration,
+      roundDeadline: validityUpperBoundMs + d.roundDuration,
     };
   }
   return { ...d, collaterals };
@@ -363,12 +364,12 @@ export type PayoutOutcome = {
 /**
  * What Payout (everyone contributed) or SettleDefault (deadline passed,
  * missing contributions slashed from collateral) does to a circle.
- * `validityLowerBoundMs` is the transaction's validity lower bound, which
- * the next deadline is derived from.
+ * `validityUpperBoundMs` is the transaction's validity upper bound, which
+ * the next deadline is derived from (never shortening the round).
  */
 export function payoutOutcome(
   d: CircleDatum,
-  validityLowerBoundMs: bigint,
+  validityUpperBoundMs: bigint,
 ): PayoutOutcome {
   const n = d.members.length;
   const collateralsAfterSlash = d.collaterals.map((c, i) =>
@@ -384,9 +385,9 @@ export function payoutOutcome(
         contributed: d.members.map(() => false),
         roundDeadline:
           d.roundDeadline + d.roundDuration >
-          validityLowerBoundMs + d.roundDuration
+          validityUpperBoundMs + d.roundDuration
             ? d.roundDeadline + d.roundDuration
-            : validityLowerBoundMs + d.roundDuration,
+            : validityUpperBoundMs + d.roundDuration,
       };
   return {
     recipient: d.members[d.round]!,
@@ -703,7 +704,7 @@ export class TandaContract {
    * Build a Join transaction: `members[memberIndex]` locks exactly
    * `collateralRequired`. The member must sign (the wallet should be the
    * member's). Refused while paused. When the last member joins, the circle
-   * activates and round 0's deadline starts at the validity lower bound.
+   * activates and round 0's deadline starts at the validity upper bound.
    * `nowMs` defaults to the local clock; pass chain time on a devnet whose
    * clock differs.
    */
@@ -716,7 +717,7 @@ export class TandaContract {
     const member = datum.members[memberIndex];
     if (member === undefined) throw new Error(`No member at index ${memberIndex}`);
     const lowerBound = validityLowerBound(nowMs);
-    const next = datumAfterJoin(datum, memberIndex, lowerBound);
+    const next = datumAfterJoin(datum, memberIndex, lowerBound + BigInt(TX_TTL_MS));
     const scripts = this.getScripts(datum.seed);
     return this.builder.build(
       [
@@ -809,13 +810,13 @@ export class TandaContract {
     nowMs: number,
   ): Promise<BuiltTx> => {
     const datum = this.getCircleState(circleUtxo);
-    // SettleDefault needs lower_bound > round_deadline; Payout's next
-    // deadline is derived from the lower bound either way.
+    // SettleDefault needs lower_bound > round_deadline; the next deadline
+    // is derived from the validity upper bound (lowerBound + TTL).
     const earliest = settleDefault
       ? Math.max(nowMs, Number(datum.roundDeadline) + 1)
       : nowMs;
     const lowerBound = validityLowerBound(earliest);
-    const outcome = payoutOutcome(datum, lowerBound);
+    const outcome = payoutOutcome(datum, lowerBound + BigInt(TX_TTL_MS));
     const scripts = this.getScripts(datum.seed);
 
     const parts: TxPart[] = [
@@ -879,13 +880,24 @@ export class TandaContract {
   };
 
   /**
-   * Build a Cancel transaction: before the circle starts, the organizer
-   * cancels it — every joined member's collateral is refunded, the buffer
-   * returns to the organizer, and the thread NFT is burned. The organizer
-   * must sign. Never paused: funds can always leave.
+   * Build a Cancel transaction: before the circle starts, cancel it —
+   * every joined member's collateral is refunded, the buffer returns to
+   * the organizer, and the thread NFT is burned. The signer must be the
+   * organizer or a member who already locked collateral, so a vanished
+   * organizer cannot trap joined members. Never paused.
    */
   cancelCircle = async (circleUtxo: UTxO): Promise<BuiltTx> => {
     const datum = this.getCircleState(circleUtxo);
+    const signer = await this.walletKeyHash();
+    const joinedIndex = datum.members.indexOf(signer);
+    if (
+      signer !== datum.organizer &&
+      !(joinedIndex >= 0 && datum.collaterals[joinedIndex]! > 0n)
+    ) {
+      throw new Error(
+        "Only the organizer or a joined member can cancel a filling circle",
+      );
+    }
     const scripts = this.getScripts(datum.seed);
     const parts: TxPart[] = [
       spend.plutus({
@@ -894,7 +906,7 @@ export class TandaContract {
         redeemer: { data: mConStr1([]) }, // Cancel
         label: "circle",
       }),
-      guard.pubKey({ keyHash: datum.organizer }),
+      guard.pubKey({ keyHash: signer }),
       validity({ until: Number(validityLowerBound(Date.now())) + TX_TTL_MS }),
       mint.plutus({
         script: { code: scripts.threadScript, version: LANGUAGE_VERSION },

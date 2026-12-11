@@ -385,13 +385,16 @@ function circleCard(circle: Circle, index: number): string {
         true,
       ),
     );
-    if (walletState !== null && walletState.keyHash === d.organizer) {
+    if (
+      walletState !== null &&
+      (walletState.keyHash === d.organizer || joined)
+    ) {
       actions.push(
         btn(
           "cancel",
           "Cancel circle",
           canTransact,
-          "Organizer only: refunds collateral and buffer, burns the thread NFT",
+          "Refunds collateral and buffer, burns the thread NFT",
         ),
       );
     }

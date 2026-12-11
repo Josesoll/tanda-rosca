@@ -2,6 +2,7 @@ use aiken/collection/dict
 use aiken/collection/list
 use aiken/crypto.{VerificationKeyHash}
 use aiken/interval.{Finite, IntervalBound}
+use aiken/primitive/bytearray
 use cardano/address.{Credential}
 use cardano/assets.{
   AssetName, PolicyId, add, from_asset, from_lovelace, lovelace_of, quantity_of,
@@ -122,10 +123,14 @@ validator circle(settings_policy: PolicyId, settings_token_name: AssetName) {
       tx.inputs,
       fn(input) { input.output_reference == own_ref },
     )
-    // The circle UTxO must hold its thread NFT.
-    quantity_of(own_input.output.value, d.thread_policy, d.thread_name) == 1 && valid_datum(
-      d,
-    ) && check_transition(
+    // The circle UTxO must hold its thread NFT, and it must be the only
+    // input from the circle script address: spending two circles in one
+    // transaction would let one payment output satisfy both circles'
+    // obligations (double satisfaction across circles).
+    quantity_of(own_input.output.value, d.thread_policy, d.thread_name) == 1 && list.count(
+      tx.inputs,
+      fn(input) { input.output.address == own_input.output.address },
+    ) == 1 && valid_datum(d) && check_transition(
       d,
       redeemer,
       own_input,
@@ -146,12 +151,35 @@ validator circle(settings_policy: PolicyId, settings_token_name: AssetName) {
 /// Joiners rely on this: a malformed circle can never accept collateral.
 pub fn valid_datum(d: CircleDatum) -> Bool {
   let n = list.length(d.members)
+  // Phase consistency: the datum is created by whoever mints the thread NFT,
+  // so every state a joiner might lock collateral into must be a state the
+  // state machine itself can produce. A Filling circle has no contributions
+  // collected yet (otherwise Cancel would not account for them), an Active
+  // circle's collateral still covers every remaining round's default, and
+  // Finished is never a resting state (the final payout burns the thread).
+  let phase_ok = when d.phase is {
+    Filling ->
+      d.round == 0 && list.all(d.contributed, fn(c) { !c }) && list.all(
+        d.collaterals,
+        fn(c) { c == 0 || c == d.collateral_required },
+      )
+    Active ->
+      list.all(d.collaterals, fn(c) { c >= ( n - d.round ) * d.contribution })
+    Finished -> False
+  }
   n >= 2 && list.length(d.collaterals) == n && list.length(d.contributed) == n && d.contribution > 0 && // Collateral covers the worst case: a member defaulting on every one of
   // the n rounds (each default slashes one contribution).
   d.collateral_required >= n * d.contribution && d.buffer >= 2_000_000 && d.round_duration > 0 && d.round >= 0 && d.round < n && list.all(
     d.collaterals,
     fn(c) { c >= 0 && c <= d.collateral_required },
-  ) && unique(d.members)
+  ) && unique(d.members) && phase_ok && // Key hashes and policy ids must be real 28-byte hashes: a malformed
+  // member could never sign or be paid, trapping refunds.
+  bytearray.length(d.organizer) == 28 && list.all(
+    d.members,
+    fn(m) { bytearray.length(m) == 28 },
+  ) && bytearray.length(d.thread_policy) == 28 && bytearray.length(
+    d.seed_tx_hash,
+  ) == 32 && d.seed_index >= 0
 }
 
 fn unique(members: List<VerificationKeyHash>) -> Bool {
@@ -181,8 +209,14 @@ fn check_transition(
   settings_policy: PolicyId,
   settings_token_name: AssetName,
 ) -> Bool {
-  // Value conservation: the spent UTxO holds exactly what the datum says.
-  lovelace_of(own_input.output.value) == expected_value(d) && when action is {
+  // Value conservation: the spent UTxO holds exactly what the datum says —
+  // the expected lovelace plus the thread NFT and nothing else, so no extra
+  // native asset locked in the circle can be skimmed by whoever triggers a
+  // transition.
+  own_input.output.value == (
+    from_lovelace(expected_value(d))
+      |> add(d.thread_policy, d.thread_name, 1)
+  ) && when action is {
     Join { member_index } ->
       join(d, member_index, own_input, tx, settings_policy, settings_token_name)
     Cancel -> cancel(d, tx)
@@ -220,7 +254,11 @@ fn join(
       phase: Active,
       round: 0,
       contributed: list.map(d.members, fn(_) { False }),
-      round_deadline: lower_bound(tx) + d.round_duration,
+      // Deadline from the validity upper bound: the transaction can be
+      // submitted any time up to that bound, so members always get a full
+      // round duration from submission. A lower bound can lie in the past
+      // and would make the first round settleable immediately.
+      round_deadline: upper_bound(tx) + d.round_duration,
     }
   } else {
     CircleDatum { ..d, collaterals }
@@ -234,10 +272,30 @@ fn join(
 fn cancel(d: CircleDatum, tx: Transaction) -> Bool {
   // Only before the circle starts. Every joined member is refunded exactly
   // their collateral, the buffer returns to the organizer, thread burns.
-  d.phase == Filling && signed_by(tx, d.organizer) && burns_thread(d, tx) && no_continuing_output(
-    tx,
+  // The organizer can cancel, and so can any member who already locked
+  // collateral — otherwise a vanished organizer would trap joined members'
+  // collateral in a circle that never fills.
+  let joined_member_signed = list.zip(d.members, d.collaterals)
+    |> list.any(
+        fn(pair) {
+          let (member, collateral) = pair
+          collateral > 0 && signed_by(tx, member)
+        },
+      )
+  let obligations = list.zip(d.members, d.collaterals)
+    |> list.map(
+        fn(pair) {
+          let (member, collateral) = pair
+          (member, collateral)
+        },
+      )
+  d.phase == Filling && ( signed_by(tx, d.organizer) || joined_member_signed ) && burns_thread(
     d,
-  ) && refunds_paid(d, tx) && paid_to(tx, d.organizer) >= d.buffer
+    tx,
+  ) && no_continuing_output(tx, d) && obligations_paid(
+    tx,
+    [(d.organizer, d.buffer), ..obligations],
+  )
 }
 
 fn contribute(
@@ -290,34 +348,41 @@ fn payout(
       )
   let pot = n * d.contribution
   let is_last_round = d.round == n - 1
-  conditions && d.phase == Active && list.all(collaterals, fn(c) { c >= 0 }) && paid_to(
-    tx,
-    recipient,
-  ) >= pot && if is_last_round {
+  conditions && d.phase == Active && list.all(collaterals, fn(c) { c >= 0 }) && if is_last_round {
     // Close the circle: refund all remaining collateral, return the buffer,
-    // burn the thread NFT, no continuing output.
-    burns_thread(d, tx) && no_continuing_output(tx, d) && (
-      list.zip(d.members, collaterals)
-        |> list.all(
-            fn(pair) {
-              let (member, collateral) = pair
-              paid_to(tx, member) >= collateral
-            },
-          )
-    ) && paid_to(tx, d.organizer) >= d.buffer
-  } else {
-    let new_deadline = max(
-      d.round_deadline + d.round_duration,
-      lower_bound(tx) + d.round_duration,
+    // burn the thread NFT, no continuing output. Obligations are checked
+    // combined per payee: the pot recipient is also owed a collateral
+    // refund (and the organizer may be a member), so checking each amount
+    // separately against the same payment output would let whoever
+    // triggers the final payout pocket the smaller obligation.
+    let refunds = list.zip(d.members, collaterals)
+      |> list.map(
+          fn(pair) {
+            let (member, collateral) = pair
+            (member, collateral)
+          },
+        )
+    burns_thread(d, tx) && no_continuing_output(tx, d) && obligations_paid(
+      tx,
+      [(recipient, pot), (d.organizer, d.buffer), ..refunds],
     )
-    let new_datum = CircleDatum {
-      ..d,
-      collaterals,
-      round: d.round + 1,
-      contributed: list.map(d.members, fn(_) { False }),
-      round_deadline: new_deadline,
+  } else {
+    paid_to(tx, recipient) >= pot && {
+      let new_deadline = max(
+        d.round_deadline + d.round_duration,
+        // Upper bound, as in Join: a late payout still gives the next round
+        // a full duration from submission.
+        upper_bound(tx) + d.round_duration,
+      )
+      let new_datum = CircleDatum {
+        ..d,
+        collaterals,
+        round: d.round + 1,
+        contributed: list.map(d.members, fn(_) { False }),
+        round_deadline: new_deadline,
+      }
+      continuing_output(tx, own_input, new_datum)
     }
-    continuing_output(tx, own_input, new_datum)
   }
 }
 
@@ -338,14 +403,24 @@ fn paid_to(tx: Transaction, pkh: VerificationKeyHash) -> Int {
     |> list.foldl(0, fn(output, acc) { acc + lovelace_of(output.value) })
 }
 
-fn refunds_paid(d: CircleDatum, tx: Transaction) -> Bool {
-  list.zip(d.members, d.collaterals)
-    |> list.all(
-        fn(pair) {
-          let (member, collateral) = pair
-          paid_to(tx, member) >= collateral
-        },
-      )
+/// Every obligation is paid, with amounts owed to the same key hash summed
+/// before comparing against what that hash actually receives. Checking each
+/// obligation separately would double-count one payment output whenever a
+/// payee is owed two amounts (pot + refund, refund + buffer).
+fn obligations_paid(
+  tx: Transaction,
+  obligations: List<(VerificationKeyHash, Int)>,
+) -> Bool {
+  list.all(
+    obligations,
+    fn(obligation) {
+      let (pkh, _) = obligation
+      let total_owed = obligations
+        |> list.filter(fn(other) { other.1st == pkh })
+        |> list.foldl(0, fn(other, acc) { acc + other.2nd })
+      paid_to(tx, pkh) >= total_owed
+    },
+  )
 }
 
 fn burns_thread(d: CircleDatum, tx: Transaction) -> Bool {
@@ -366,9 +441,10 @@ fn continuing_output(
     fn(output) { output.address == own_input.output.address },
   )
   expect [output] = script_outputs
-  output.datum == InlineDatum(new_datum) && lovelace_of(output.value) == expected_value(
-    new_datum,
-  ) && quantity_of(output.value, new_datum.thread_policy, new_datum.thread_name) == 1
+  output.datum == InlineDatum(new_datum) && output.value == (
+    from_lovelace(expected_value(new_datum))
+      |> add(new_datum.thread_policy, new_datum.thread_name, 1)
+  )
 }
 
 fn no_continuing_output(tx: Transaction, d: CircleDatum) -> Bool {
@@ -397,6 +473,12 @@ fn replace_at(xs: List<a>, index: Int, value: a) -> List<a> {
 
 fn lower_bound(tx: Transaction) -> Int {
   let IntervalBound { bound_type, .. } = tx.validity_range.lower_bound
+  expect Finite(time) = bound_type
+  time
+}
+
+fn upper_bound(tx: Transaction) -> Int {
+  let IntervalBound { bound_type, .. } = tx.validity_range.upper_bound
   expect Finite(time) = bound_type
   time
 }
@@ -551,7 +633,8 @@ test last_join_activates_circle() {
     ..d,
     collaterals: [30_000_000, 30_000_000, 30_000_000],
     phase: Active,
-    round_deadline: 1_000_000 + 86_400_000,
+    // Deadline from the validity upper bound (base_tx: 1_000_000..2_000_000).
+    round_deadline: 2_000_000 + 86_400_000,
   }
   let tx = Transaction {
     ..base_tx(d),
@@ -637,7 +720,8 @@ test settle_default_slashes_collateral() {
     collaterals: [30_000_000, 30_000_000, 20_000_000],
     round: 1,
     contributed: [False, False, False],
-    round_deadline: 90_000_000 + 86_400_000,
+    // max(old deadline, validity upper bound) + duration.
+    round_deadline: 91_000_000 + 86_400_000,
   }
   let tx = Transaction {
     ..base_tx(d),
@@ -663,7 +747,8 @@ test final_payout_refunds_collateral_and_burns_thread() {
   let tx = Transaction {
     ..base_tx(d),
     outputs: [
-      pay_to(member2, 30_000_000),
+      // member2 is owed the 30 ADA pot AND their 30 ADA collateral refund.
+      pay_to(member2, 60_000_000),
       pay_to(member0, 30_000_000),
       pay_to(member1, 20_000_000),
       pay_to(organizer, 2_000_000),
@@ -742,4 +827,86 @@ test fail_thread_mint_when_paused() fail {
     thread_policy,
     tx,
   )
+}
+
+test fail_final_payout_double_counts_recipient_refund() fail {
+  // Regression: paying the recipient max(pot, refund) instead of pot+refund
+  // must not satisfy both obligations with one output.
+  let d = CircleDatum {
+    ..active_datum(),
+    round: 2,
+    contributed: [True, True, True],
+    collaterals: [30_000_000, 20_000_000, 30_000_000],
+  }
+  let tx = Transaction {
+    ..base_tx(d),
+    outputs: [
+      pay_to(member2, 30_000_000),
+      pay_to(member0, 30_000_000),
+      pay_to(member1, 20_000_000),
+      pay_to(organizer, 2_000_000),
+    ],
+    mint: from_asset(thread_policy, thread_name, -1),
+  }
+  run_spend(d, Payout, tx)
+}
+
+test fail_two_circles_in_one_transaction() fail {
+  // Regression: a second input from the circle script address is refused,
+  // so one payment can never satisfy two circles at once.
+  let d = CircleDatum { ..active_datum(), contributed: [True, True, True] }
+  let after = CircleDatum {
+    ..d,
+    round: 1,
+    contributed: [False, False, False],
+    round_deadline: 87_400_000 + 86_400_000,
+  }
+  let other_circle = Input {
+    output_reference: mock_output_reference(1),
+    output: circle_input(d).output,
+  }
+  let tx = Transaction {
+    ..base_tx(d),
+    inputs: [circle_input(d), other_circle],
+    outputs: [continuing(after), pay_to(member0, 30_000_000)],
+  }
+  run_spend(d, Payout, tx)
+}
+
+test joined_member_can_cancel_filling_circle() {
+  // A joined member can exit a circle that never fills, even if the
+  // organizer never signs: refunds and buffer still go to their owners.
+  let d = CircleDatum { ..test_datum(), collaterals: [30_000_000, 0, 0] }
+  let tx = Transaction {
+    ..base_tx(d),
+    outputs: [pay_to(member0, 30_000_000), pay_to(organizer, 2_000_000)],
+    extra_signatories: [member0],
+    mint: from_asset(thread_policy, thread_name, -1),
+  }
+  run_spend(d, Cancel, tx)
+}
+
+test fail_finished_phase_datum() fail {
+  // Finished is never a resting state; such a UTxO could never move.
+  let d = CircleDatum { ..test_datum(), phase: Finished }
+  let tx = Transaction {
+    ..base_tx(d),
+    outputs: [pay_to(organizer, 2_000_000)],
+    extra_signatories: [organizer],
+    mint: from_asset(thread_policy, thread_name, -1),
+  }
+  run_spend(d, Cancel, tx)
+}
+
+test fail_filling_datum_with_contributions_preset() fail {
+  // A Filling datum claiming contributions were collected would let Cancel
+  // pocket them: refunds only account for collateral + buffer.
+  let d = CircleDatum { ..test_datum(), contributed: [True, False, False] }
+  let tx = Transaction {
+    ..base_tx(d),
+    outputs: [pay_to(organizer, 2_000_000)],
+    extra_signatories: [organizer],
+    mint: from_asset(thread_policy, thread_name, -1),
+  }
+  run_spend(d, Cancel, tx)
 }

@@ -49,7 +49,7 @@ datum, so the validator — not the off-chain code — is the source of truth.
 |---|---|---|---|
 | Create | organizer | protocol not paused | mint thread NFT, phase `Filling`, value = buffer |
 | Join | member (signs) | `Filling`, not paused, member in list, not yet joined | adds exactly `collateral_required`; when all joined → `Active`, round 0, deadline set |
-| Cancel | organizer (signs) | `Filling` | refunds every joined member's collateral, burns thread NFT |
+| Cancel | organizer or any joined member (signs) | `Filling` | refunds every joined member's collateral, buffer to organizer, burns thread NFT |
 | Contribute | member (signs) | `Active`, member not yet contributed this round (the deadline is when default settlement becomes possible, not a hard cutoff) | adds exactly `contribution`, marks them in the `contributed` list |
 | Payout | anyone | `Active`, every member contributed | pot (`n × contribution`) to `members[round]`; advance round, reset the list, extend deadline; after last round → `Finished`: all collateral refunded, thread NFT burned |
 | Settle default | anyone | `Active`, past deadline, not every member contributed | each missing member's contribution is deducted from their collateral; pot paid as in Payout; advance round (or finish + refund as above) |
@@ -73,7 +73,11 @@ datum, so the validator — not the off-chain code — is the source of truth.
    and final collateral refunds are never blocked — including while the
    protocol is paused (see below). Funds in a circle can always leave
    according to the rules; they can never be frozen by an operator.
-6. **Thread-token uniqueness.** The circle UTxO is identified by a one-shot
+6. **One circle per transaction, obligations summed per payee.** A
+   transaction may spend at most one circle UTxO, and amounts owed to the
+   same key hash (pot + collateral refund, refund + buffer) are summed
+   before checking payment — one output can never satisfy two obligations.
+7. **Thread-token uniqueness.** The circle UTxO is identified by a one-shot
    NFT (minted only when a specific UTxO is spent, burned at the end), so
    state cannot be forged or duplicated. The seed UTxO reference is carried
    in the datum, so anyone can re-derive the thread script from chain state
@@ -101,6 +105,10 @@ Off-chain, Settings is deployed and toggled through `@contracts-library/meshjs`.
   into yield).
 - **eUTxO state machine**: one UTxO, one datum, auditable transitions — the
   whole circle history is a chain of UTxOs anyone can replay.
+
+Round deadlines are derived from the transaction validity **upper** bound,
+so a round always lasts a full `round_duration` from submission; default
+settlement requires the validity lower bound to be past the deadline.
 
 ## Roadmap beyond the hackathon
 
